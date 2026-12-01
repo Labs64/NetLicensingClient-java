@@ -107,12 +107,68 @@ public class AgentResponseSignatureVerifierTest {
     }
 
     @Test
-    public void acceptsNumericCertificateVersionWithoutVersionSpecificHandling() throws Exception {
+    public void rejectsUnsupportedCertificateVersion() throws Exception {
         final String response = createSignedResponse(Instant.now().minusSeconds(1),
                 Instant.now().plus(1, ChronoUnit.DAYS), 2);
 
-        assertDoesNotThrow(() -> AgentResponseSignatureVerifier.verify(response, LICENSEE_NUMBER,
+        assertThrows(BadSignatureException.class, () -> AgentResponseSignatureVerifier.verify(response, LICENSEE_NUMBER,
                 licenseeKeyPair.getPublic()));
+    }
+
+    @Test
+    public void certificateVerifierAcceptsExtensionsAndRejectsUnknownCriticalHeaders() throws Exception {
+        final String digest = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(agentKeyPair.getPublic().getEncoded()));
+        final Instant now = Instant.now();
+        final JWTClaimsSet claims = new JWTClaimsSet.Builder().claim("version", 1)
+                .claim("agentPublicKeyDigest", digest).claim("licenseeNumber", LICENSEE_NUMBER)
+                .claim("notBefore", now.getEpochSecond()).claim("notAfter", now.plusSeconds(60).getEpochSecond())
+                .claim("certificateId", "cert-1").build();
+        final SignedJWT extended = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("key-2").build(),
+                claims);
+        extended.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
+        assertDoesNotThrow(() -> AgentSigningCertificateVerifier.verify(extended.serialize(), licenseeKeyPair.getPublic()));
+
+        final SignedJWT critical = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .customParam("policy", "required").criticalParams(java.util.Set.of("policy")).build(), claims);
+        critical.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
+        assertThrows(IllegalArgumentException.class,
+                () -> AgentSigningCertificateVerifier.verify(critical.serialize(), licenseeKeyPair.getPublic()));
+    }
+
+    @Test
+    public void certificateVerifierRejectsUnencodedPayloadWithoutCriticalHeader() throws Exception {
+        final String certificate = signedRawHeaderCertificate("{\"alg\":\"RS256\",\"b64\":false}", true);
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AgentSigningCertificateVerifier.verify(certificate, licenseeKeyPair.getPublic()));
+        org.junit.jupiter.api.Assertions.assertEquals("Unencoded Agent signing certificate payload is not supported.",
+                error.getMessage());
+    }
+
+    @Test
+    public void certificateVerifierRejectsEmptyCriticalHeader() throws Exception {
+        final String certificate = signedRawHeaderCertificate("{\"alg\":\"RS256\",\"crit\":[]}", false);
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AgentSigningCertificateVerifier.verify(certificate, licenseeKeyPair.getPublic()));
+        org.junit.jupiter.api.Assertions.assertEquals("Unsupported critical Agent signing certificate header parameters.",
+                error.getMessage());
+    }
+
+    @Test
+    public void certificateVerifierRejectsInvalidValidityTimestamps() throws Exception {
+        for (final String name : java.util.List.of("notBefore", "notAfter")) {
+            for (final Number value : java.util.List.of(1700000000.9, 1e30, Long.MAX_VALUE)) {
+                final JWTClaimsSet claims = new JWTClaimsSet.Builder().claim("version", 1)
+                        .claim("agentPublicKeyDigest", Base64.getUrlEncoder().withoutPadding().encodeToString(
+                                java.security.MessageDigest.getInstance("SHA-256").digest(agentKeyPair.getPublic().getEncoded())))
+                        .claim("licenseeNumber", LICENSEE_NUMBER)
+                        .claim("notBefore", 1700000000L).claim("notAfter", 1800000000L).claim(name, value).build();
+                final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims);
+                jwt.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
+                assertThrows(IllegalArgumentException.class,
+                        () -> AgentSigningCertificateVerifier.verify(jwt.serialize(), licenseeKeyPair.getPublic()));
+            }
+        }
     }
 
     @Test
@@ -124,18 +180,95 @@ public class AgentResponseSignatureVerifierTest {
                 licenseeKeyPair.getPublic()));
     }
 
+    @Test
+    public void publicVerifierAcceptsExtensionsAndRejectsCriticalHeaders() throws Exception {
+        final Instant now = Instant.now();
+        final JWSHeader extended = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("key-2").build();
+        final String accepted = createSignedResponse(now.minusSeconds(1), now.plusSeconds(60), 1, extended, true);
+        assertDoesNotThrow(() -> AgentResponseSignatureVerifier.verify(accepted, LICENSEE_NUMBER,
+                licenseeKeyPair.getPublic()));
+
+        for (final JWSHeader header : java.util.List.of(
+                new JWSHeader.Builder(JWSAlgorithm.RS256).customParam("policy", "required")
+                        .criticalParams(java.util.Set.of("policy")).build(),
+                new JWSHeader.Builder(JWSAlgorithm.RS256).criticalParams(java.util.Set.of("b64")).build())) {
+            final String rejected = createSignedResponse(now.minusSeconds(1), now.plusSeconds(60), 1, header, true);
+            assertThrows(BadSignatureException.class, () -> AgentResponseSignatureVerifier.verify(rejected,
+                    LICENSEE_NUMBER, licenseeKeyPair.getPublic()));
+        }
+    }
+
+    @Test
+    public void certificateVerifierRejectsInvalidVersionsAndMissingClaimsWithExtensions() throws Exception {
+        final String digest = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(agentKeyPair.getPublic().getEncoded()));
+        for (final Object version : new Object[] { null, "1", 1.0, 1.5, 0, -1, 2 }) {
+            final JWTClaimsSet claims = new JWTClaimsSet.Builder().serializeNullClaims(true).claim("version", version)
+                    .claim("agentPublicKeyDigest", digest).claim("licenseeNumber", LICENSEE_NUMBER)
+                    .claim("notBefore", 1700000000L).claim("notAfter", 1800000000L)
+                    .claim("extension", "value").build();
+            final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims);
+            jwt.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AgentSigningCertificateVerifier.verify(jwt.serialize(), licenseeKeyPair.getPublic()));
+        }
+        for (final String missing : java.util.List.of("version", "agentPublicKeyDigest", "licenseeNumber", "notBefore", "notAfter")) {
+            final java.util.Map<String, Object> values = new java.util.HashMap<>();
+            values.put("version", 1);
+            values.put("agentPublicKeyDigest", digest);
+            values.put("licenseeNumber", LICENSEE_NUMBER);
+            values.put("notBefore", 1700000000L);
+            values.put("notAfter", 1800000000L);
+            values.put("extension", "value");
+            values.remove(missing);
+            final JWTClaimsSet.Builder builder = new JWTClaimsSet.Builder();
+            values.forEach(builder::claim);
+            final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), builder.build());
+            jwt.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AgentSigningCertificateVerifier.verify(jwt.serialize(), licenseeKeyPair.getPublic()));
+        }
+    }
+
     private String createSignedResponse(final Instant notBefore, final Instant notAfter) throws Exception {
         return createSignedResponse(notBefore, notAfter, 1);
     }
 
+    private String signedRawHeaderCertificate(final String headerJson, final boolean unencoded) throws Exception {
+        final java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        final Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        final String digest = encoder.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(agentKeyPair.getPublic().getEncoded()));
+        final Instant now = Instant.now();
+        final String payload = new JWTClaimsSet.Builder().claim("version", 1)
+                .claim("agentPublicKeyDigest", digest).claim("licenseeNumber", LICENSEE_NUMBER)
+                .claim("notBefore", now.getEpochSecond()).claim("notAfter", now.plusSeconds(60).getEpochSecond())
+                .build().toString();
+        final String header = encoder.encodeToString(headerJson.getBytes(utf8));
+        final String encodedPayload = encoder.encodeToString(payload.getBytes(utf8));
+        final java.security.Signature signer = java.security.Signature.getInstance("SHA256withRSA");
+        signer.initSign(licenseeKeyPair.getPrivate());
+        signer.update((header + "." + (unencoded ? payload : encodedPayload)).getBytes(utf8));
+        return header + "." + encodedPayload + "." + encoder.encodeToString(signer.sign());
+    }
+
     private String createSignedResponse(final Instant notBefore, final Instant notAfter, final int version)
             throws Exception {
+        return createSignedResponse(notBefore, notAfter, version,
+                new JWSHeader.Builder(JWSAlgorithm.RS256).build(), false);
+    }
+
+    private String createSignedResponse(final Instant notBefore, final Instant notAfter, final int version,
+            final JWSHeader header, final boolean extension) throws Exception {
         final String digest = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 java.security.MessageDigest.getInstance("SHA-256").digest(agentKeyPair.getPublic().getEncoded()));
-        final JWTClaimsSet claims = new JWTClaimsSet.Builder().claim("version", version)
+        final JWTClaimsSet.Builder claimsBuilder = new JWTClaimsSet.Builder().claim("version", version)
                 .claim("agentPublicKeyDigest", digest).claim("licenseeNumber", LICENSEE_NUMBER)
-                .claim("notBefore", notBefore.getEpochSecond()).claim("notAfter", notAfter.getEpochSecond()).build();
-        final SignedJWT certificate = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims);
+                .claim("notBefore", notBefore.getEpochSecond()).claim("notAfter", notAfter.getEpochSecond());
+        if (extension) {
+            claimsBuilder.claim("certificateId", "cert-1");
+        }
+        final SignedJWT certificate = new SignedJWT(header, claimsBuilder.build());
         certificate.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
 
         final String encodedAgentPublicKey = Base64.getEncoder().encodeToString(agentKeyPair.getPublic().getEncoded());
