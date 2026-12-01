@@ -4,8 +4,8 @@ import java.security.PublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.text.ParseException;
 import java.time.Instant;
+import java.time.DateTimeException;
 import java.util.Base64;
-import java.util.Set;
 
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -22,9 +22,7 @@ final class AgentSigningCertificateVerifier {
     private static final String LICENSEE_NUMBER = "licenseeNumber";
     private static final String NOT_BEFORE = "notBefore";
     private static final String NOT_AFTER = "notAfter";
-    private static final Set<String> ALLOWED_CLAIMS = Set.of(VERSION, AGENT_PUBLIC_KEY_DIGEST, LICENSEE_NUMBER,
-            NOT_BEFORE, NOT_AFTER);
-    private static final Set<String> ALLOWED_HEADER_PARAMETERS = Set.of("alg");
+    private static final int CURRENT_VERSION = 1;
 
     private AgentSigningCertificateVerifier() {
     }
@@ -54,8 +52,12 @@ final class AgentSigningCertificateVerifier {
                 throw new IllegalArgumentException("Unsupported Agent signing certificate algorithm.");
             }
 
-            if (!ALLOWED_HEADER_PARAMETERS.equals(certificate.getHeader().getIncludedParams())) {
-                throw new IllegalArgumentException("Agent signing certificate contains unexpected header parameters.");
+            if (!certificate.getHeader().isBase64URLEncodePayload()) {
+                throw new IllegalArgumentException("Unencoded Agent signing certificate payload is not supported.");
+            }
+
+            if (certificate.getHeader().getCriticalParams() != null) {
+                throw new IllegalArgumentException("Unsupported critical Agent signing certificate header parameters.");
             }
 
             return certificate;
@@ -65,16 +67,12 @@ final class AgentSigningCertificateVerifier {
     }
 
     private static AgentSigningCertificate readClaims(final JWTClaimsSet claims) throws ParseException {
-        if (!ALLOWED_CLAIMS.equals(claims.getClaims().keySet())) {
-            throw new IllegalArgumentException("Agent signing certificate contains unexpected claims.");
+        if (requireLong(claims, VERSION) != CURRENT_VERSION) {
+            throw new IllegalArgumentException("Unsupported Agent signing certificate version.");
         }
 
-        // Keep the signed format marker available for future evolution without introducing
-        // version-specific behavior while only one certificate format exists.
-        requireNumber(claims, VERSION);
-
-        final Instant notBefore = Instant.ofEpochSecond(requireNumber(claims, NOT_BEFORE).longValue());
-        final Instant notAfter = Instant.ofEpochSecond(requireNumber(claims, NOT_AFTER).longValue());
+        final Instant notBefore = requireInstant(claims, NOT_BEFORE);
+        final Instant notAfter = requireInstant(claims, NOT_AFTER);
         if (!notAfter.isAfter(notBefore)) {
             throw new IllegalArgumentException("Agent signing certificate validity interval is invalid.");
         }
@@ -83,12 +81,22 @@ final class AgentSigningCertificateVerifier {
                 requireString(claims, LICENSEE_NUMBER), notBefore, notAfter);
     }
 
-    private static Number requireNumber(final JWTClaimsSet claims, final String name) throws ParseException {
+    private static long requireLong(final JWTClaimsSet claims, final String name) throws ParseException {
         final Object value = claims.getClaim(name);
-        if (!(value instanceof Number number)) {
-            throw new ParseException("Claim '" + name + "' is not a number.", 0);
+        
+        if (!(value instanceof Integer || value instanceof Long)) {
+            throw new ParseException("Claim '" + name + "' is not an integer.", 0);
         }
-        return number;
+        
+        return ((Number) value).longValue();
+    }
+
+    private static Instant requireInstant(final JWTClaimsSet claims, final String name) throws ParseException {
+        try {
+            return Instant.ofEpochSecond(requireLong(claims, name));
+        } catch (final DateTimeException e) {
+            throw new IllegalArgumentException("Agent signing certificate validity timestamp is invalid.", e);
+        }
     }
 
     private static String requireString(final JWTClaimsSet claims, final String name) throws ParseException {
