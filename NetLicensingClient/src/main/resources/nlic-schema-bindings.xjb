@@ -11,7 +11,7 @@
     <jxb:serializable uid="1"/>
   </jxb:globalBindings>
 
-  <jxb:bindings schemaLocation="schema/netlicensing-context-2.1.xsd">
+  <jxb:bindings schemaLocation="schema/netlicensing-context.xsd">
     <jxb:schemaBindings>
       <jxb:package name="com.labs64.netlicensing.schema.context" />
     </jxb:schemaBindings>

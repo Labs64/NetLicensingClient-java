@@ -33,12 +33,14 @@ jobs:
       # Specific to maven:3-eclipse-temurin-17 image
       run: |
         apt-get update
-        apt-get install -y gnupg2
+        apt-get install -y gnupg2 python3
 
     - name: Checkout the sources
       uses: actions/checkout@v7
       with:
         path: ${{ env.RELEASE_WORK_DIR }}
+        # The schema version check compares with the previous release tag
+        fetch-depth: 0
 
     # Relies on the GITHUB_TOKEN credentials persisted by actions/checkout.
     - name: Prepare git config
@@ -71,6 +73,13 @@ jobs:
         BRANCH_SUFFIX=${{  matrix.jdk-suffix }}
         echo "Branch suffix: '$BRANCH_SUFFIX'"
         echo "BRANCH_SUFFIX=$BRANCH_SUFFIX" >> "$GITHUB_ENV"
+
+    - name: Check schema version against the previous release
+      env:
+        RELEASE_VERSION: ${{ github.event.inputs.release-version }}
+      run: |
+        cd $RELEASE_WORK_DIR
+        python3 .github/scripts/check-schema-version.py "$RELEASE_VERSION"
 
     - name: Release to Maven Central staging
       run: |
