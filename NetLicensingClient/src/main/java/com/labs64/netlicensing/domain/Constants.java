@@ -222,6 +222,15 @@ public final class Constants {
         public static final String WARNING_LEVEL = "warningLevel";
     }
 
+    /**
+     * Response item with the certificate of the key that signed the response, and that key's public part.
+     */
+    public static final class SigningCertificate {
+        public static final String SIGNING_CERTIFICATE_TYPE = "SigningCertificate";
+        public static final String CERTIFICATE = "certificate";
+        public static final String PUBLIC_KEY = "publicKey";
+    }
+
     public static final class Notification {
         public static final String ENDPOINT_PATH = "notification";
         public static final String EVENTS = "events";

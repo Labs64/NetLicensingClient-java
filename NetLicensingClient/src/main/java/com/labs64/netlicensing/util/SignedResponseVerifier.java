@@ -25,28 +25,31 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
+import com.labs64.netlicensing.domain.Constants;
 import com.labs64.netlicensing.exception.BadSignatureException;
 
 /**
- * Verifies signed offline NetLicensing Agent validation responses.
+ * Verifies validation responses signed by a key that a Licensee API key certifies, such as the responses of an offline
+ * NetLicensing Agent. The response contains the certificate and the signing public key in its single
+ * {@code SigningCertificate} item.
  */
-public final class AgentResponseSignatureVerifier {
+public final class SignedResponseVerifier {
 
     private static final String CONTEXT_NAMESPACE = "http://netlicensing.labs64.com/schema/context";
     private static final String XMLDSIG_NAMESPACE = "http://www.w3.org/2000/09/xmldsig#";
     private static final String XML_SIGNATURE_ELEMENT = "Signature";
-    private static final String AGENT_SIGNING_ELEMENT = "agentSigning";
-    private static final String CERTIFICATE_ELEMENT = "certificate";
-    private static final String PUBLIC_KEY_ELEMENT = "publicKey";
+    private static final String ITEMS_ELEMENT = "items";
+    private static final String ITEM_ELEMENT = "item";
+    private static final String PROPERTY_ELEMENT = "property";
 
-    private AgentResponseSignatureVerifier() {
+    private SignedResponseVerifier() {
     }
 
     /**
-     * Verify a signed Agent response using a Licensee API key public key.
+     * Verify a signed validation response using a Licensee API key public key.
      *
      * @param responseXml
-     *                                raw Agent validation response XML
+     *                                raw validation response XML
      * @param expectedLicensee
      *                                Licensee number used for validation
      * @param licenseeApiKeyPublicKey
@@ -62,11 +65,10 @@ public final class AgentResponseSignatureVerifier {
     }
 
     /**
-     * Verify a signed Agent response using a PEM or Base64-encoded Licensee API key
-     * public key.
+     * Verify a signed validation response using a PEM or Base64-encoded Licensee API key public key.
      *
      * @param responseXml
-     *                                raw Agent validation response XML
+     *                                raw validation response XML
      * @param expectedLicensee
      *                                Licensee number used for validation
      * @param licenseeApiKeyPublicKey
@@ -99,51 +101,50 @@ public final class AgentResponseSignatureVerifier {
             final Document document = parseSecurely(responseXml);
             final Element root = document.getDocumentElement();
             if (!CONTEXT_NAMESPACE.equals(root.getNamespaceURI()) || !"netlicensing".equals(root.getLocalName())) {
-                throw new IllegalArgumentException("Unexpected Agent validation response root.");
+                throw new IllegalArgumentException("Unexpected signed response root.");
             }
 
             if (document.getElementsByTagNameNS(XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT).getLength() != 1) {
-                throw new IllegalArgumentException("Agent validation response must contain exactly one signature.");
+                throw new IllegalArgumentException("Signed response must contain exactly one signature.");
             }
 
             final Element signature = requireSingleDirectChild(root, XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT);
             enforceSignatureProfile(signature);
 
-            final Element agentSigning = requireSingleDirectChild(root, CONTEXT_NAMESPACE, AGENT_SIGNING_ELEMENT);
-            final String compactCertificate = requireSingleDirectChild(agentSigning, CONTEXT_NAMESPACE,
-                    CERTIFICATE_ELEMENT).getTextContent().trim();
-            final String encodedPublicKey = requireSingleDirectChild(agentSigning, CONTEXT_NAMESPACE,
-                    PUBLIC_KEY_ELEMENT)
-                    .getTextContent().trim();
-            final AgentSigningCertificate certificate = AgentSigningCertificateVerifier.verify(compactCertificate,
+            final Element signingCertificate = requireSigningCertificateItem(root);
+            final String compactCertificate = requireProperty(signingCertificate,
+                    Constants.SigningCertificate.CERTIFICATE);
+            final String encodedPublicKey = requireProperty(signingCertificate,
+                    Constants.SigningCertificate.PUBLIC_KEY);
+            final SigningCertificate certificate = SigningCertificateVerifier.verify(compactCertificate,
                     licenseeApiKeyPublicKey);
 
             if (!expectedLicensee.equals(certificate.licenseeNumber())) {
-                throw new IllegalArgumentException("Agent signing certificate Licensee scope does not match request.");
+                throw new IllegalArgumentException("Signing certificate Licensee scope does not match request.");
             }
 
             if (!certificate.isValidAt(clock.instant())) {
-                throw new IllegalArgumentException("Agent signing certificate is not currently valid.");
+                throw new IllegalArgumentException("Signing certificate is not currently valid.");
             }
 
-            final PublicKey agentPublicKey = decodeRsaPublicKey(encodedPublicKey);
-            if (!MessageDigest.isEqual(decodeDigest(certificate.agentPublicKeyDigest()), digest(agentPublicKey))) {
-                throw new IllegalArgumentException("Agent signing public key does not match its certificate.");
+            final PublicKey signingPublicKey = decodeRsaPublicKey(encodedPublicKey);
+            if (!MessageDigest.isEqual(decodeDigest(certificate.publicKeyDigest()), digest(signingPublicKey))) {
+                throw new IllegalArgumentException("Signing public key does not match its certificate.");
             }
 
-            final DOMValidateContext validationContext = new DOMValidateContext(agentPublicKey, signature);
+            final DOMValidateContext validationContext = new DOMValidateContext(signingPublicKey, signature);
             validationContext.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
             if (!XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(validationContext)
                     .validate(validationContext)) {
-                throw new IllegalArgumentException("Agent validation response signature is invalid.");
+                throw new IllegalArgumentException("Response signature is invalid.");
             }
         } catch (final Exception e) {
-            throw failure("Agent validation response signature verification failed.", e);
+            throw failure("Signed response verification failed.", e);
         }
     }
 
     private static Document parseSecurely(final String responseXml) throws Exception {
-        requireText(responseXml, "Agent validation response");
+        requireText(responseXml, "Signed response");
 
         final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
@@ -158,12 +159,57 @@ public final class AgentResponseSignatureVerifier {
         return factory.newDocumentBuilder().parse(new InputSource(new StringReader(responseXml)));
     }
 
+    /**
+     * The certificate item must be unique in the whole document and a direct child of the root items, so that the
+     * verifier and a reader of the response items cannot see different certificates.
+     */
+    private static Element requireSigningCertificateItem(final Element root) {
+        final Element items = requireSingleDirectChild(root, CONTEXT_NAMESPACE, ITEMS_ELEMENT);
+        final String type = Constants.SigningCertificate.SIGNING_CERTIFICATE_TYPE;
+        final NodeList candidates = root.getElementsByTagNameNS(CONTEXT_NAMESPACE, ITEM_ELEMENT);
+        Element found = null;
+        for (int i = 0; i < candidates.getLength(); i++) {
+            final Element item = (Element) candidates.item(i);
+            if (!type.equals(item.getAttribute("type"))) {
+                continue;
+            }
+            if (found != null) {
+                throw new IllegalArgumentException("Duplicate '" + type + "' item.");
+            }
+            if (item.getParentNode() != items) {
+                throw new IllegalArgumentException("'" + type + "' item is not a direct child of the response items.");
+            }
+            found = item;
+        }
+        if (found == null) {
+            throw new IllegalArgumentException("Missing '" + type + "' item.");
+        }
+        return found;
+    }
+
+    private static String requireProperty(final Element item, final String name) {
+        Element found = null;
+        for (Node node = item.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node instanceof Element element && CONTEXT_NAMESPACE.equals(element.getNamespaceURI())
+                    && PROPERTY_ELEMENT.equals(element.getLocalName()) && name.equals(element.getAttribute("name"))) {
+                if (found != null) {
+                    throw new IllegalArgumentException("Duplicate '" + name + "' property.");
+                }
+                found = element;
+            }
+        }
+        if (found == null) {
+            throw new IllegalArgumentException("Missing '" + name + "' property.");
+        }
+        return requireText(found.getTextContent().trim(), "Property '" + name + "'");
+    }
+
     private static PublicKey decodeRsaPublicKey(final String encodedPublicKey) {
         try {
             return KeyFactory.getInstance("RSA").generatePublic(
                     new X509EncodedKeySpec(Base64.getDecoder().decode(encodedPublicKey)));
         } catch (final GeneralSecurityException | RuntimeException e) {
-            throw new IllegalArgumentException("Agent signing public key is malformed.", e);
+            throw new IllegalArgumentException("Signing public key is malformed.", e);
         }
     }
 
@@ -176,34 +222,34 @@ public final class AgentResponseSignatureVerifier {
     }
 
     private static byte[] decodeDigest(final String digest) {
-        requireText(digest, "Agent public key digest");
+        requireText(digest, "Public key digest");
         try {
             return Base64.getUrlDecoder().decode(digest);
         } catch (final IllegalArgumentException e) {
-            throw new IllegalArgumentException("Agent public key digest is not valid Base64URL.", e);
+            throw new IllegalArgumentException("Public key digest is not valid Base64URL.", e);
         }
     }
 
     private static void enforceSignatureProfile(final Element signature) {
         final Element signatureMethod = requireSingleDescendant(signature, XMLDSIG_NAMESPACE, "SignatureMethod");
         if (!SignatureMethod.RSA_SHA256.equals(signatureMethod.getAttribute("Algorithm"))) {
-            throw new IllegalArgumentException("Unexpected Agent response signature algorithm.");
+            throw new IllegalArgumentException("Unexpected response signature algorithm.");
         }
 
         final Element reference = requireSingleDescendant(signature, XMLDSIG_NAMESPACE, "Reference");
         if (!"".equals(reference.getAttribute("URI"))) {
-            throw new IllegalArgumentException("Agent response signature must reference the document root.");
+            throw new IllegalArgumentException("Response signature must reference the document root.");
         }
 
         final Element digestMethod = requireSingleDescendant(reference, XMLDSIG_NAMESPACE, "DigestMethod");
         if (!DigestMethod.SHA256.equals(digestMethod.getAttribute("Algorithm"))) {
-            throw new IllegalArgumentException("Unexpected Agent response digest algorithm.");
+            throw new IllegalArgumentException("Unexpected response digest algorithm.");
         }
 
         final NodeList transforms = reference.getElementsByTagNameNS(XMLDSIG_NAMESPACE, "Transform");
         if (transforms.getLength() != 1
                 || !Transform.ENVELOPED.equals(((Element) transforms.item(0)).getAttribute("Algorithm"))) {
-            throw new IllegalArgumentException("Unexpected Agent response signature transforms.");
+            throw new IllegalArgumentException("Unexpected response signature transforms.");
         }
     }
 
