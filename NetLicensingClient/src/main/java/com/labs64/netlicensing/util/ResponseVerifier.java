@@ -27,13 +27,18 @@ import org.xml.sax.InputSource;
 
 import com.labs64.netlicensing.domain.Constants;
 import com.labs64.netlicensing.exception.BadSignatureException;
+import com.labs64.netlicensing.schema.context.Netlicensing;
 
 /**
- * Verifies validation responses signed by a key that a Licensee API key certifies, such as the responses of an offline
- * NetLicensing Agent. The response contains the certificate and the signing public key in its single
- * {@code SigningCertificate} item.
+ * Verifies a signed NetLicensing response and, if the request sent one, its nonce.
+ * <p>
+ * A response signed by NetLicensing Core is verified directly with the given public key. A response with a
+ * {@code SigningCertificate} item, such as one from an offline NetLicensing Agent, is signed by another key; the given
+ * public key then verifies the certificate, and the certificate names the digest of the signing key. The response
+ * decides which check applies. Both checks start from the given public key, so adding or removing the item cannot
+ * make a response pass.
  */
-public final class SignedResponseVerifier {
+public final class ResponseVerifier {
 
     private static final String CONTEXT_NAMESPACE = "http://netlicensing.labs64.com/schema/context";
     private static final String XMLDSIG_NAMESPACE = "http://www.w3.org/2000/09/xmldsig#";
@@ -42,109 +47,129 @@ public final class SignedResponseVerifier {
     private static final String ITEM_ELEMENT = "item";
     private static final String PROPERTY_ELEMENT = "property";
 
-    private SignedResponseVerifier() {
+    private ResponseVerifier() {
     }
 
     /**
-     * Verify a signed validation response using a Licensee API key public key.
+     * Verify a signed response.
      *
      * @param responseXml
-     *                                raw validation response XML
+     *                                raw response XML
+     * @param publicKey
+     *                                public key that verifies the response, usually that of the Licensee API key
      * @param expectedLicensee
-     *                                Licensee number used for validation
-     * @param licenseeApiKeyPublicKey
-     *                                public key corresponding to the Licensee API
-     *                                key
+     *                                Licensee number used for validation; required for a response with a
+     *                                {@code SigningCertificate} item
+     * @param expectedNonce
+     *                                nonce sent with the request, or {@code null} if none was sent
      * @throws BadSignatureException
-     *                               if any part of the response trust chain is
-     *                               invalid
+     *                                if the response does not verify, or its nonce differs from the expected one
      */
-    public static void verify(final String responseXml, final String expectedLicensee,
-            final PublicKey licenseeApiKeyPublicKey) throws BadSignatureException {
-        verify(responseXml, expectedLicensee, licenseeApiKeyPublicKey, Clock.systemUTC());
+    public static void verify(final String responseXml, final PublicKey publicKey, final String expectedLicensee,
+            final String expectedNonce) throws BadSignatureException {
+        verify(responseXml, publicKey, expectedLicensee, expectedNonce, Clock.systemUTC());
     }
 
     /**
-     * Verify a signed validation response using a PEM or Base64-encoded Licensee API key public key.
+     * Verify a signed response, with the public key given as PEM or Base64.
      *
      * @param responseXml
-     *                                raw validation response XML
+     *                                raw response XML
+     * @param publicKey
+     *                                PEM or Base64-encoded public key that verifies the response, usually that of
+     *                                the Licensee API key
      * @param expectedLicensee
-     *                                Licensee number used for validation
-     * @param licenseeApiKeyPublicKey
-     *                                PEM or Base64-encoded public key corresponding
-     *                                to the Licensee API key
+     *                                Licensee number used for validation; required for a response with a
+     *                                {@code SigningCertificate} item
+     * @param expectedNonce
+     *                                nonce sent with the request, or {@code null} if none was sent
      * @throws BadSignatureException
-     *                               if any part of the response trust chain is
-     *                               invalid
+     *                                if the response does not verify, or its nonce differs from the expected one
      */
-    public static void verify(final String responseXml, final String expectedLicensee,
-            final String licenseeApiKeyPublicKey) throws BadSignatureException {
+    public static void verify(final String responseXml, final String publicKey, final String expectedLicensee,
+            final String expectedNonce) throws BadSignatureException {
+        final PublicKey key;
         try {
-            final PublicKey publicKey = SignatureUtils.readPublicKey(
-                    SignatureUtils.cleansePublicKey(licenseeApiKeyPublicKey));
-            verify(responseXml, expectedLicensee, publicKey);
-        } catch (final BadSignatureException e) {
-            throw e;
+            key = SignatureUtils.readPublicKey(SignatureUtils.cleansePublicKey(requireText(publicKey, "Public key")));
         } catch (final Exception e) {
-            throw failure("Licensee API key public key is malformed.", e);
+            throw failure("Public key is malformed.", e);
         }
+        verify(responseXml, key, expectedLicensee, expectedNonce);
     }
 
-    static void verify(final String responseXml, final String expectedLicensee,
-            final PublicKey licenseeApiKeyPublicKey, final Clock clock) throws BadSignatureException {
+    static void verify(final String responseXml, final PublicKey publicKey, final String expectedLicensee,
+            final String expectedNonce, final Clock clock) throws BadSignatureException {
         try {
-            requireText(expectedLicensee, "Expected Licensee number");
-            Objects.requireNonNull(licenseeApiKeyPublicKey, "Licensee API key public key is missing.");
+            Objects.requireNonNull(publicKey, "Public key is missing.");
             Objects.requireNonNull(clock, "Clock is missing.");
 
             final Document document = parseSecurely(responseXml);
             final Element root = document.getDocumentElement();
             if (!CONTEXT_NAMESPACE.equals(root.getNamespaceURI()) || !"netlicensing".equals(root.getLocalName())) {
-                throw new IllegalArgumentException("Unexpected signed response root.");
+                throw new IllegalArgumentException("Unexpected response root.");
             }
 
-            if (document.getElementsByTagNameNS(XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT).getLength() != 1) {
-                throw new IllegalArgumentException("Signed response must contain exactly one signature.");
+            final Element signingCertificate = findSigningCertificateItem(root);
+            if (signingCertificate == null) {
+                SignatureUtils.check(JAXBUtils.readObjectFromString(responseXml, Netlicensing.class), publicKey);
+            } else {
+                verifyCertificateSigned(document, root, signingCertificate, publicKey, expectedLicensee, clock);
             }
 
-            final Element signature = requireSingleDirectChild(root, XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT);
-            enforceSignatureProfile(signature);
-
-            final Element signingCertificate = requireSigningCertificateItem(root);
-            final String compactCertificate = requireProperty(signingCertificate,
-                    Constants.SigningCertificate.CERTIFICATE);
-            final String encodedPublicKey = requireProperty(signingCertificate,
-                    Constants.SigningCertificate.PUBLIC_KEY);
-            final SigningCertificate certificate = SigningCertificateVerifier.verify(compactCertificate,
-                    licenseeApiKeyPublicKey);
-
-            if (!expectedLicensee.equals(certificate.licenseeNumber())) {
-                throw new IllegalArgumentException("Signing certificate Licensee scope does not match request.");
-            }
-
-            if (!certificate.isValidAt(clock.instant())) {
-                throw new IllegalArgumentException("Signing certificate is not currently valid.");
-            }
-
-            final PublicKey signingPublicKey = decodeRsaPublicKey(encodedPublicKey);
-            if (!MessageDigest.isEqual(decodeDigest(certificate.publicKeyDigest()), digest(signingPublicKey))) {
-                throw new IllegalArgumentException("Signing public key does not match its certificate.");
-            }
-
-            final DOMValidateContext validationContext = new DOMValidateContext(signingPublicKey, signature);
-            validationContext.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
-            if (!XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(validationContext)
-                    .validate(validationContext)) {
-                throw new IllegalArgumentException("Response signature is invalid.");
+            if (expectedNonce != null && !expectedNonce.isBlank()
+                    && !expectedNonce.equals(root.getAttribute(Constants.Validation.NONCE))) {
+                throw new IllegalArgumentException("Response nonce does not match the request nonce.");
             }
         } catch (final Exception e) {
-            throw failure("Signed response verification failed.", e);
+            throw failure("Response verification failed.", e);
+        }
+    }
+
+    /**
+     * The XML signature of a certificate-signed response covers the received bytes, so this check works on the
+     * parsed document, with a fixed signature profile.
+     */
+    private static void verifyCertificateSigned(final Document document, final Element root,
+            final Element signingCertificate, final PublicKey licenseeApiKeyPublicKey, final String expectedLicensee,
+            final Clock clock) throws Exception {
+        requireText(expectedLicensee, "Expected Licensee number");
+
+        if (document.getElementsByTagNameNS(XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT).getLength() != 1) {
+            throw new IllegalArgumentException("Signed response must contain exactly one signature.");
+        }
+
+        final Element signature = requireSingleDirectChild(root, XMLDSIG_NAMESPACE, XML_SIGNATURE_ELEMENT);
+        enforceSignatureProfile(signature);
+
+        final String compactCertificate = requireProperty(signingCertificate,
+                Constants.SigningCertificate.CERTIFICATE);
+        final String encodedPublicKey = requireProperty(signingCertificate, Constants.SigningCertificate.PUBLIC_KEY);
+        final SigningCertificate certificate = SigningCertificateVerifier.verify(compactCertificate,
+                licenseeApiKeyPublicKey);
+
+        if (!expectedLicensee.equals(certificate.licenseeNumber())) {
+            throw new IllegalArgumentException("Signing certificate Licensee scope does not match request.");
+        }
+
+        if (!certificate.isValidAt(clock.instant())) {
+            throw new IllegalArgumentException("Signing certificate is not currently valid.");
+        }
+
+        final PublicKey signingPublicKey = decodeRsaPublicKey(encodedPublicKey);
+        if (!MessageDigest.isEqual(decodeDigest(certificate.publicKeyDigest()), digest(signingPublicKey))) {
+            throw new IllegalArgumentException("Signing public key does not match its certificate.");
+        }
+
+        final DOMValidateContext validationContext = new DOMValidateContext(signingPublicKey, signature);
+        validationContext.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
+        if (!XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(validationContext)
+                .validate(validationContext)) {
+            throw new IllegalArgumentException("Response signature is invalid.");
         }
     }
 
     private static Document parseSecurely(final String responseXml) throws Exception {
-        requireText(responseXml, "Signed response");
+        requireText(responseXml, "Response");
 
         final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
@@ -160,11 +185,11 @@ public final class SignedResponseVerifier {
     }
 
     /**
-     * The certificate item must be unique in the whole document and a direct child of the root items, so that the
-     * verifier and a reader of the response items cannot see different certificates.
+     * Returns the certificate item, or {@code null} if the response has none. The item must be unique in the whole
+     * document and a direct child of the root items, so that the verifier and a reader of the response items cannot
+     * see different certificates.
      */
-    private static Element requireSigningCertificateItem(final Element root) {
-        final Element items = requireSingleDirectChild(root, CONTEXT_NAMESPACE, ITEMS_ELEMENT);
+    private static Element findSigningCertificateItem(final Element root) {
         final String type = Constants.SigningCertificate.SIGNING_CERTIFICATE_TYPE;
         final NodeList candidates = root.getElementsByTagNameNS(CONTEXT_NAMESPACE, ITEM_ELEMENT);
         Element found = null;
@@ -176,13 +201,11 @@ public final class SignedResponseVerifier {
             if (found != null) {
                 throw new IllegalArgumentException("Duplicate '" + type + "' item.");
             }
-            if (item.getParentNode() != items) {
-                throw new IllegalArgumentException("'" + type + "' item is not a direct child of the response items.");
-            }
             found = item;
         }
-        if (found == null) {
-            throw new IllegalArgumentException("Missing '" + type + "' item.");
+        if (found != null
+                && found.getParentNode() != requireSingleDirectChild(root, CONTEXT_NAMESPACE, ITEMS_ELEMENT)) {
+            throw new IllegalArgumentException("'" + type + "' item is not a direct child of the response items.");
         }
         return found;
     }
