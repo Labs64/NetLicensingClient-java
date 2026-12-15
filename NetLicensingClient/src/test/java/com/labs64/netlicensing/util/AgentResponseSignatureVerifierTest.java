@@ -272,7 +272,7 @@ public class AgentResponseSignatureVerifierTest {
         certificate.sign(new RSASSASigner(licenseeKeyPair.getPrivate()));
 
         final String encodedAgentPublicKey = Base64.getEncoder().encodeToString(agentKeyPair.getPublic().getEncoded());
-        final String unsignedResponse = "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\" id=\""
+        final String unsignedResponse = "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\" nonce=\""
                 + NONCE + "\"><agentSigning><certificate>" + certificate.serialize()
                 + "</certificate><publicKey>" + encodedAgentPublicKey
                 + "</publicKey></agentSigning><items><item valid=\"true\"/></items></netlicensing>";

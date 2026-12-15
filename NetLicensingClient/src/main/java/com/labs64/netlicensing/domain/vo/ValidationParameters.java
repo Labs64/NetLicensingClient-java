@@ -109,7 +109,7 @@ public class ValidationParameters {
     }
 
     /**
-     * Sets an optional request value that must be returned as the signed validation response identifier.
+     * Sets an optional request value that must be returned in the nonce attribute of the signed validation response.
      *
      * @param nonce
      *            correlation value, up to 255 characters

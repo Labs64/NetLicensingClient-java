@@ -55,9 +55,9 @@ AgentResponseSignatureVerifier.verify(
 The verifier checks the Licensee scope and validity of the Agent signing certificate, the binding between that
 certificate and the Agent public key, and finally the signature of the complete XML response. It throws
 `BadSignatureException` when any check fails; the Product must reject the response in that case. If the request contains
-a nonce, the Product must additionally compare it with the signed `netlicensing@id` response attribute.
+a nonce, the Product must additionally compare it with the signed `netlicensing@nonce` response attribute.
 
 `LicenseeService.validate` performs this selection automatically when `Context.publicKey` is configured: responses
 containing `agentSigning` use the Agent trust chain, while regular signed Core responses retain the existing direct
 signature verification. Call `ValidationParameters.setNonce(...)` when request/response replay protection is required;
-the client sends it and rejects a response whose signed `netlicensing@id` differs.
+the client sends it and rejects a response whose signed `netlicensing@nonce` differs.

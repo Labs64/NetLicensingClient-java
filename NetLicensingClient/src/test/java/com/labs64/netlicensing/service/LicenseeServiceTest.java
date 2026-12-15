@@ -289,7 +289,7 @@ public class LicenseeServiceTest extends BaseServiceTest {
                 final Netlicensing netlicensing = JAXBUtils.readObject(TEST_CASE_BASE
                         + validationFile, Netlicensing.class);
                 if (nonce != null) {
-                    netlicensing.setId(nonce);
+                    netlicensing.setNonce(nonce);
                 }
                 return Response.ok(netlicensing).build();
             } catch (JAXBException e) {
