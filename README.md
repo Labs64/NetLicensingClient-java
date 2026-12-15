@@ -46,5 +46,6 @@ Agent. `LicenseeService.validate` verifies both when `Context.publicKey` is set 
 key, and throws `BadSignatureException` if the response does not verify; the Product must reject the response in that
 case.
 
-Call `ValidationParameters.setNonce(...)` when request/response replay protection is required; the client sends the
-nonce and rejects a response whose signed `netlicensing@nonce` differs.
+With a public key set, the client also sends a fresh nonce with each validation and rejects a response whose signed
+`netlicensing@nonce` differs, so a recorded response cannot be replayed. A NetLicensing Core version without nonce
+support returns no nonce, and its responses are accepted as before.
