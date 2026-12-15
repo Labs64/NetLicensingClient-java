@@ -25,7 +25,6 @@ import com.labs64.netlicensing.domain.EntityFactory;
 import com.labs64.netlicensing.domain.vo.Context;
 import com.labs64.netlicensing.domain.vo.MetaInfo;
 import com.labs64.netlicensing.domain.vo.Page;
-import com.labs64.netlicensing.exception.BadSignatureException;
 import com.labs64.netlicensing.exception.NetLicensingException;
 import com.labs64.netlicensing.exception.RestException;
 import com.labs64.netlicensing.exception.ServiceException;
@@ -35,8 +34,7 @@ import com.labs64.netlicensing.provider.RestResponse;
 import com.labs64.netlicensing.schema.SchemaFunction;
 import com.labs64.netlicensing.schema.context.Netlicensing;
 import com.labs64.netlicensing.util.CheckUtils;
-import com.labs64.netlicensing.util.SignatureUtils;
-import com.labs64.netlicensing.util.SignedResponseVerifier;
+import com.labs64.netlicensing.util.ResponseVerifier;
 
 /**
  * Provides generic requests to NetLicensing services. This class is supposed to be used by other **Service classes.
@@ -207,19 +205,11 @@ public class NetLicensingService {
         if (!isErrorStatus(response.getStatusCode())) {
             switch (response.getStatusCode()) {
                 case 200:
-                    final Netlicensing netlicensing = response.getEntity();
-                    if (StringUtils.isNotEmpty(context.getPublicKey()) && hasSigningCertificate(netlicensing)) {
-                        SignedResponseVerifier.verify(response.getRawEntity(), expectedLicensee,
-                                context.getPublicKey());
-                    } else {
-                        SignatureUtils.check(context, netlicensing);
+                    if (StringUtils.isNotEmpty(context.getPublicKey())) {
+                        ResponseVerifier.verify(response.getRawEntity(), context.getPublicKey(), expectedLicensee,
+                                expectedNonce);
                     }
-
-                    if (StringUtils.isNotBlank(expectedNonce) && !expectedNonce.equals(netlicensing.getNonce())) {
-                        throw new BadSignatureException("Validation response nonce does not match the request nonce.");
-                    }
-
-                    return netlicensing;
+                    return response.getEntity();
                 case 204:
                     return null;
                 default:
@@ -277,15 +267,6 @@ public class NetLicensingService {
         int family = statusCode / 100;
         return (family == 4) // client error 4xx
                 || (family == 5);  // server error 5xx
-    }
-
-    /**
-     * A response with a signing certificate item is signed by a key the Licensee API key certifies, not by the
-     * vendor key, and needs the certificate trust chain to verify.
-     */
-    private static boolean hasSigningCertificate(final Netlicensing netlicensing) {
-        return netlicensing.getItems() != null && netlicensing.getItems().getItem().stream()
-                .anyMatch(item -> Constants.SigningCertificate.SIGNING_CERTIFICATE_TYPE.equals(item.getType()));
     }
 
     protected <RES> RES processResponse(final MetaInfo[] meta, final Netlicensing netlicensing, final Class<RES> resultType)

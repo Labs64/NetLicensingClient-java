@@ -94,6 +94,31 @@ public class SignatureUtils {
      */
     public static void check(final Netlicensing response, final byte[] publicKeyByteArray)
             throws JAXBException, ParserConfigurationException, SignatureException {
+        final PublicKey publicKey;
+        try {
+            publicKey = readPublicKey(publicKeyByteArray);
+        } catch (final IllegalArgumentException | NoSuchAlgorithmException | InvalidKeySpecException e) {
+            throw new SignatureException("Bad response signature", e);
+        }
+        check(response, publicKey);
+    }
+
+    /**
+     * Verify the signature of a response signed by NetLicensing Core. Core signs the response as a DOM marshalled
+     * from the JAXB response object, so the check marshals the response the same way instead of reading the bytes
+     * received.
+     *
+     * @param response
+     *            response object
+     * @param publicKey
+     *            public key that matches the signing private key
+     * @throws JAXBException
+     * @throws ParserConfigurationException
+     * @throws SignatureException
+     *             if the signature is missing, malformed or does not verify
+     */
+    static void check(final Netlicensing response, final PublicKey publicKey)
+            throws JAXBException, ParserConfigurationException, SignatureException {
 
         final JAXBContext jc = JAXBContext.newInstance(Netlicensing.class);
 
@@ -111,14 +136,10 @@ public class SignatureUtils {
 
         boolean isValidAssetsFile = false;
         try {
-            final PublicKey publicKey = readPublicKey(publicKeyByteArray);
-
             final XMLDSigValidationResult validation = XMLDSigValidatorCustom.validateSignature(doc, publicKey);
             isValidAssetsFile = validation.isValid();
         } catch (final IllegalArgumentException | XMLSignatureException e) {
             throw new SignatureException("Bad or empty response signature", e);
-        } catch (final NoSuchAlgorithmException | InvalidKeySpecException e) {
-            throw new SignatureException("Bad response signature", e);
         }
         if (!isValidAssetsFile) {
             throw new SignatureException("Response signature verification failure");

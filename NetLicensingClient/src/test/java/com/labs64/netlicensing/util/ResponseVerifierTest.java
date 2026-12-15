@@ -39,7 +39,7 @@ import com.nimbusds.jwt.SignedJWT;
 
 import com.labs64.netlicensing.exception.BadSignatureException;
 
-public class SignedResponseVerifierTest {
+public class ResponseVerifierTest {
 
     private static final String NONCE = "00112233445566778899aabbccddeeff";
     private static final String LICENSEE_NUMBER = "I-001";
@@ -62,8 +62,8 @@ public class SignedResponseVerifierTest {
         final String response = createSignedResponse(Instant.now().minusSeconds(1),
                 Instant.now().plus(1, ChronoUnit.DAYS));
 
-        assertDoesNotThrow(() -> SignedResponseVerifier.verify(response, LICENSEE_NUMBER,
-                licenseeKeyPair.getPublic()));
+        assertDoesNotThrow(() -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -74,7 +74,7 @@ public class SignedResponseVerifierTest {
                 + Base64.getEncoder().encodeToString(licenseeKeyPair.getPublic().getEncoded())
                 + "\n-----END PUBLIC KEY-----";
 
-        assertDoesNotThrow(() -> SignedResponseVerifier.verify(response, LICENSEE_NUMBER, publicKey));
+        assertDoesNotThrow(() -> ResponseVerifier.verify(response, publicKey, LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -84,16 +84,16 @@ public class SignedResponseVerifierTest {
         final String modifiedResponse = response.replace("<property name=\"valid\">true<",
                 "<property name=\"valid\">false<");
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(modifiedResponse,
-                LICENSEE_NUMBER, licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(modifiedResponse,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
-    public void rejectsResponseWithoutSigningCertificateItem() throws Exception {
+    public void rejectsResponseSignedByUncertifiedKey() throws Exception {
         final String response = signResponse(VALIDATION_ITEM);
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response, LICENSEE_NUMBER,
-                licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -102,8 +102,53 @@ public class SignedResponseVerifierTest {
                 Instant.now().plus(1, ChronoUnit.DAYS), 1, new JWSHeader.Builder(JWSAlgorithm.RS256).build(), false));
         final String response = signResponse(item + item + VALIDATION_ITEM);
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response, LICENSEE_NUMBER,
-                licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
+    }
+
+    @Test
+    public void rejectsCertificateSignedResponseWithoutExpectedLicensee() throws Exception {
+        final String response = createSignedResponse(Instant.now().minusSeconds(1),
+                Instant.now().plus(1, ChronoUnit.DAYS));
+
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), null, NONCE));
+    }
+
+    @Test
+    public void rejectsDifferentNonce() throws Exception {
+        final String response = createSignedResponse(Instant.now().minusSeconds(1),
+                Instant.now().plus(1, ChronoUnit.DAYS));
+
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, "ffeeddccbbaa99887766554433221100"));
+    }
+
+    @Test
+    public void rejectsMissingNonceOnlyWhenOneWasSent() throws Exception {
+        final String item = certificateItem(createCertificate(Instant.now().minusSeconds(1),
+                Instant.now().plus(1, ChronoUnit.DAYS), 1, new JWSHeader.Builder(JWSAlgorithm.RS256).build(), false));
+        final String response = signResponse(item + VALIDATION_ITEM, null);
+
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
+        assertDoesNotThrow(() -> ResponseVerifier.verify(response, licenseeKeyPair.getPublic(), LICENSEE_NUMBER,
+                null));
+    }
+
+    @Test
+    public void verifiesCoreSignedResponse() throws Exception {
+        final String response = resource("xmldsig/xml-signed-nlic-01.xml");
+
+        assertDoesNotThrow(() -> ResponseVerifier.verify(response, resource("xmldsig/rsa_public.pem"), null, null));
+    }
+
+    @Test
+    public void rejectsCoreSignedResponseWithWrongKey() throws Exception {
+        final String response = resource("xmldsig/xml-signed-nlic-01.xml");
+
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                resource("xmldsig/rsa_public_wrong.pem"), null, null));
     }
 
     @Test
@@ -111,8 +156,8 @@ public class SignedResponseVerifierTest {
         final String response = createSignedResponse(Instant.now().minus(2, ChronoUnit.DAYS),
                 Instant.now().minus(1, ChronoUnit.DAYS));
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response,
-                LICENSEE_NUMBER, licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -123,8 +168,8 @@ public class SignedResponseVerifierTest {
         generator.initialize(2048);
         final KeyPair unexpectedLicenseeKeyPair = generator.generateKeyPair();
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response,
-                LICENSEE_NUMBER, unexpectedLicenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                unexpectedLicenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -132,8 +177,8 @@ public class SignedResponseVerifierTest {
         final String response = createSignedResponse(Instant.now().minusSeconds(1),
                 Instant.now().plus(1, ChronoUnit.DAYS), 2);
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response, LICENSEE_NUMBER,
-                licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
     }
 
     @Test
@@ -197,8 +242,8 @@ public class SignedResponseVerifierTest {
         final String response = createSignedResponse(Instant.now().minusSeconds(1),
                 Instant.now().plus(1, ChronoUnit.DAYS));
 
-        assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(response, "I-002",
-                licenseeKeyPair.getPublic()));
+        assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(response,
+                licenseeKeyPair.getPublic(), "I-002", NONCE));
     }
 
     @Test
@@ -206,16 +251,16 @@ public class SignedResponseVerifierTest {
         final Instant now = Instant.now();
         final JWSHeader extended = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("key-2").build();
         final String accepted = createSignedResponse(now.minusSeconds(1), now.plusSeconds(60), 1, extended, true);
-        assertDoesNotThrow(() -> SignedResponseVerifier.verify(accepted, LICENSEE_NUMBER,
-                licenseeKeyPair.getPublic()));
+        assertDoesNotThrow(() -> ResponseVerifier.verify(accepted,
+                licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
 
         for (final JWSHeader header : java.util.List.of(
                 new JWSHeader.Builder(JWSAlgorithm.RS256).customParam("policy", "required")
                         .criticalParams(java.util.Set.of("policy")).build(),
                 new JWSHeader.Builder(JWSAlgorithm.RS256).criticalParams(java.util.Set.of("b64")).build())) {
             final String rejected = createSignedResponse(now.minusSeconds(1), now.plusSeconds(60), 1, header, true);
-            assertThrows(BadSignatureException.class, () -> SignedResponseVerifier.verify(rejected,
-                    LICENSEE_NUMBER, licenseeKeyPair.getPublic()));
+            assertThrows(BadSignatureException.class, () -> ResponseVerifier.verify(rejected,
+                    licenseeKeyPair.getPublic(), LICENSEE_NUMBER, NONCE));
         }
     }
 
@@ -307,9 +352,19 @@ public class SignedResponseVerifierTest {
                 + "</property></item>";
     }
 
+    private static String resource(final String name) throws Exception {
+        try (java.io.InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(name)) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
     private String signResponse(final String items) throws Exception {
-        final String unsignedResponse = "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\" nonce=\""
-                + NONCE + "\"><items>" + items + "</items></netlicensing>";
+        return signResponse(items, NONCE);
+    }
+
+    private String signResponse(final String items, final String nonce) throws Exception {
+        final String unsignedResponse = "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\""
+                + (nonce == null ? "" : " nonce=\"" + nonce + "\"") + "><items>" + items + "</items></netlicensing>";
 
         final DocumentBuilderFactory documentBuilderFactory = DocumentBuilderFactory.newInstance();
         documentBuilderFactory.setNamespaceAware(true);
