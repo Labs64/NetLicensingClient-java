@@ -20,17 +20,6 @@
                         <xsd:documentation>XML Signature element.</xsd:documentation>
                     </xsd:annotation>
                 </xsd:element>
-                <xsd:element name="agentSigning" minOccurs="0" maxOccurs="1">
-                    <xsd:annotation>
-                        <xsd:documentation>Security metadata for a response signed by an offline Agent.</xsd:documentation>
-                    </xsd:annotation>
-                    <xsd:complexType>
-                        <xsd:sequence>
-                            <xsd:element name="certificate" type="xsd:string" />
-                            <xsd:element name="publicKey" type="xsd:string" />
-                        </xsd:sequence>
-                    </xsd:complexType>
-                </xsd:element>
                 <xsd:element name="infos" minOccurs="0" maxOccurs="1">
                     <xsd:complexType>
                         <xsd:annotation>
@@ -118,7 +107,8 @@
 
     <xsd:complexType name="item">
         <xsd:annotation>
-            <xsd:documentation>Item element describes a single business entity (product, license etc.)
+            <xsd:documentation>Item element describes a single business entity (product, license etc.) or other
+                data the service returns
             </xsd:documentation>
         </xsd:annotation>
         <xsd:sequence>
