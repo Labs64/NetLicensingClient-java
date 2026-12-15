@@ -61,7 +61,8 @@ public final class ResponseVerifier {
      *                                Licensee number used for validation; required for a response with a
      *                                {@code SigningCertificate} item
      * @param expectedNonce
-     *                                nonce sent with the request, or {@code null} if none was sent
+     *                                nonce sent with the request, or {@code null} if none was sent; a response signed
+     *                                by NetLicensing Core without a nonce is accepted
      * @throws BadSignatureException
      *                                if the response does not verify, or its nonce differs from the expected one
      */
@@ -82,7 +83,8 @@ public final class ResponseVerifier {
      *                                Licensee number used for validation; required for a response with a
      *                                {@code SigningCertificate} item
      * @param expectedNonce
-     *                                nonce sent with the request, or {@code null} if none was sent
+     *                                nonce sent with the request, or {@code null} if none was sent; a response signed
+     *                                by NetLicensing Core without a nonce is accepted
      * @throws BadSignatureException
      *                                if the response does not verify, or its nonce differs from the expected one
      */
@@ -116,12 +118,27 @@ public final class ResponseVerifier {
                 verifyCertificateSigned(document, root, signingCertificate, publicKey, expectedLicensee, clock);
             }
 
-            if (expectedNonce != null && !expectedNonce.isBlank()
-                    && !expectedNonce.equals(root.getAttribute(Constants.Validation.NONCE))) {
-                throw new IllegalArgumentException("Response nonce does not match the request nonce.");
-            }
+            checkNonce(root, expectedNonce, signingCertificate != null);
         } catch (final Exception e) {
             throw failure("Response verification failed.", e);
+        }
+    }
+
+    /**
+     * A NetLicensing Core version without nonce support signs responses without a nonce. Such a response is accepted
+     * as before nonce support existed, so a replay is detected only for responses that return a nonce. The signature
+     * covers the nonce, so it cannot be removed from a response that has one. Certificate-signed responses come only
+     * from servers that return the nonce, so for them a missing nonce is an error.
+     */
+    static void checkNonce(final Element root, final String expectedNonce, final boolean certificateSigned) {
+        if (expectedNonce == null || expectedNonce.isBlank()) {
+            return;
+        }
+        if (!certificateSigned && !root.hasAttribute(Constants.Validation.NONCE)) {
+            return;
+        }
+        if (!expectedNonce.equals(root.getAttribute(Constants.Validation.NONCE))) {
+            throw new IllegalArgumentException("Response nonce does not match the request nonce.");
         }
     }
 

@@ -144,6 +144,38 @@ public class ResponseVerifierTest {
     }
 
     @Test
+    public void acceptsCoreSignedResponseWithoutNonceFromServerWithoutNonceSupport() throws Exception {
+        final String response = resource("xmldsig/xml-signed-nlic-01.xml");
+
+        assertDoesNotThrow(() -> ResponseVerifier.verify(response, resource("xmldsig/rsa_public.pem"), null, NONCE));
+    }
+
+    @Test
+    public void nonceCheckRequiresTheNonceOnlyFromCertificateSignedResponses() throws Exception {
+        final org.w3c.dom.Element withoutNonce = root("");
+        assertDoesNotThrow(() -> ResponseVerifier.checkNonce(withoutNonce, NONCE, false));
+        assertThrows(IllegalArgumentException.class, () -> ResponseVerifier.checkNonce(withoutNonce, NONCE, true));
+    }
+
+    @Test
+    public void nonceCheckRejectsDifferentNonceOnBothPaths() throws Exception {
+        final org.w3c.dom.Element other = root(" nonce=\"other\"");
+        assertThrows(IllegalArgumentException.class, () -> ResponseVerifier.checkNonce(other, NONCE, false));
+        assertThrows(IllegalArgumentException.class, () -> ResponseVerifier.checkNonce(other, NONCE, true));
+
+        final org.w3c.dom.Element empty = root(" nonce=\"\"");
+        assertThrows(IllegalArgumentException.class, () -> ResponseVerifier.checkNonce(empty, NONCE, false));
+    }
+
+    @Test
+    public void nonceCheckAcceptsMatchingNonceAndSkipsWhenNoneWasSent() throws Exception {
+        final org.w3c.dom.Element matching = root(" nonce=\"" + NONCE + "\"");
+        assertDoesNotThrow(() -> ResponseVerifier.checkNonce(matching, NONCE, false));
+        assertDoesNotThrow(() -> ResponseVerifier.checkNonce(matching, NONCE, true));
+        assertDoesNotThrow(() -> ResponseVerifier.checkNonce(root(""), null, true));
+    }
+
+    @Test
     public void rejectsCoreSignedResponseWithWrongKey() throws Exception {
         final String response = resource("xmldsig/xml-signed-nlic-01.xml");
 
@@ -350,6 +382,14 @@ public class ResponseVerifierTest {
                 + "</property><property name=\"publicKey\">"
                 + Base64.getEncoder().encodeToString(signingKeyPair.getPublic().getEncoded())
                 + "</property></item>";
+    }
+
+    private static org.w3c.dom.Element root(final String attributes) throws Exception {
+        final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        return factory.newDocumentBuilder().parse(new InputSource(new StringReader(
+                "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"" + attributes + "/>")))
+                .getDocumentElement();
     }
 
     private static String resource(final String name) throws Exception {

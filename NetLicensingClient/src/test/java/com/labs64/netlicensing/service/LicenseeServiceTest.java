@@ -156,7 +156,6 @@ public class LicenseeServiceTest extends BaseServiceTest {
         validationParameters.setLicenseeName("Test Licensee");
         validationParameters.setProductNumber(productNumber);
         validationParameters.setLicenseeProperty("customProperty", "Licensee Custom Property");
-        validationParameters.setNonce("validation-request-001");
         final ValidationResult result = LicenseeService.validate(context, licenseeNumber, validationParameters);
 
         assertNotNull(result);
@@ -281,6 +280,11 @@ public class LicenseeServiceTest extends BaseServiceTest {
                 return unexpectedValueErrorResponse("customProperty");
             }
 
+            // The test context has no public key, so the client must not send a nonce.
+            if (nonce != null) {
+                return unexpectedValueErrorResponse("nonce");
+            }
+
             final String validationFile = (Boolean.parseBoolean(forOfflineUse))
                     ? "netlicensing-licensee-validate-offline.xml"
                     : "netlicensing-licensee-validate.xml";
@@ -288,9 +292,6 @@ public class LicenseeServiceTest extends BaseServiceTest {
             try {
                 final Netlicensing netlicensing = JAXBUtils.readObject(TEST_CASE_BASE
                         + validationFile, Netlicensing.class);
-                if (nonce != null) {
-                    netlicensing.setNonce(nonce);
-                }
                 return Response.ok(netlicensing).build();
             } catch (JAXBException e) {
                 return Response.serverError().entity("Exception in mocked server: " + e.getMessage()).build();

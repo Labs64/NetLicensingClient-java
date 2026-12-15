@@ -13,6 +13,8 @@
 
 package com.labs64.netlicensing.service;
 
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Map.Entry;
 
@@ -35,6 +37,9 @@ import com.labs64.netlicensing.util.SignatureUtils;
  * Provides routines for validating the licenses.
  */
 public class ValidationService {
+
+    private static final int NONCE_BYTES = 16;
+    private static final SecureRandom NONCE_SOURCE = new SecureRandom();
 
     /**
      * Validates active licenses of the licensee.
@@ -61,6 +66,10 @@ public class ValidationService {
      * Retrieves validation file for the given licensee from the server as {@link Netlicensing} object. The file can be
      * stored locally for subsequent validation by {@link #validateOffline} method, that doesn't require connection to
      * the server.
+     * <p>
+     * If the context has a public key, the client sends a fresh nonce with the request and rejects a response that
+     * returns a different one, so a recorded response cannot be replayed. A NetLicensing Core version without nonce
+     * support returns no nonce, and its responses are accepted as before.
      *
      * @param context
      *            determines the vendor on whose behalf the call is performed
@@ -75,8 +84,12 @@ public class ValidationService {
      */
     public static Netlicensing retrieveValidationFile(final Context context, final String number,
             final ValidationParameters validationParameters) throws NetLicensingException {
+        CheckUtils.paramNotNull(context, "context");
         CheckUtils.paramNotEmpty(number, "number");
         final Form form = convertValidationParameters(validationParameters);
+        if (StringUtils.isNotEmpty(context.getPublicKey())) {
+            form.param(Constants.Validation.NONCE, newNonce());
+        }
         final NetLicensingService service = NetLicensingService.getInstance();
         return service.request(context, HttpMethod.POST,
                 Constants.Licensee.ENDPOINT_PATH + "/" + number + "/" + Constants.Licensee.ENDPOINT_PATH_VALIDATE, form,
@@ -121,9 +134,6 @@ public class ValidationService {
             if (Boolean.TRUE.equals(validationParameters.isForOfflineUse())) {
                 form.param(Constants.Validation.FOR_OFFLINE_USE, Boolean.TRUE.toString());
             }
-            if (StringUtils.isNotBlank(validationParameters.getNonce())) {
-                form.param(Constants.Validation.NONCE, validationParameters.getNonce());
-            }
             int pmIndex = 0;
             for (final Entry<String, Map<String, String>> productModuleValidationParams : validationParameters
                     .getParameters().entrySet()) {
@@ -136,6 +146,12 @@ public class ValidationService {
             }
         }
         return form;
+    }
+
+    static String newNonce() {
+        final byte[] nonce = new byte[NONCE_BYTES];
+        NONCE_SOURCE.nextBytes(nonce);
+        return HexFormat.of().formatHex(nonce);
     }
 
     private static ValidationResult convertValidationResult(final Netlicensing validationFile, final MetaInfo... meta)
