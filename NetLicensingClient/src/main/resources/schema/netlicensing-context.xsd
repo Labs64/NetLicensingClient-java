@@ -79,9 +79,10 @@
                     </xsd:complexType>
                 </xsd:element>
             </xsd:sequence>
-            <xsd:attribute name="id" type="id_type" use="optional">
+            <xsd:attribute name="nonce" type="nonce_type" use="optional">
                 <xsd:annotation>
-                    <xsd:documentation>Request unique identifier.</xsd:documentation>
+                    <xsd:documentation>Value of the request's nonce parameter, returned unchanged and covered by the
+                        response signature.</xsd:documentation>
                 </xsd:annotation>
             </xsd:attribute>
             <xsd:attribute name="ttl" type="xsd:dateTime" use="optional">
@@ -182,9 +183,9 @@
         </xsd:attribute>
     </xsd:complexType>
 
-    <xsd:simpleType name="id_type">
+    <xsd:simpleType name="nonce_type">
         <xsd:annotation>
-            <xsd:documentation>Base identifier type. Can be any string 1-255 characters length.
+            <xsd:documentation>Nonce type. Can be any string 1-255 characters length.
             </xsd:documentation>
         </xsd:annotation>
         <xsd:restriction base="xsd:string">

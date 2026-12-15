@@ -215,9 +215,8 @@ public class NetLicensingService {
                         SignatureUtils.check(context, netlicensing);
                     }
 
-                    if (StringUtils.isNotBlank(expectedNonce) && !expectedNonce.equals(netlicensing.getId())) {
-                        throw new BadSignatureException(
-                                "Validation response identifier does not match the request nonce.");
+                    if (StringUtils.isNotBlank(expectedNonce) && !expectedNonce.equals(netlicensing.getNonce())) {
+                        throw new BadSignatureException("Validation response nonce does not match the request nonce.");
                     }
 
                     return netlicensing;
@@ -282,11 +281,6 @@ public class NetLicensingService {
 
     protected <RES> RES processResponse(final MetaInfo[] meta, final Netlicensing netlicensing, final Class<RES> resultType)
             throws NetLicensingException {
-        if ((meta != null) && (meta.length > 0) && (meta[0] != null)) {
-            if (netlicensing.getId() != null) {
-                meta[0].setValue(Constants.PROP_ID, netlicensing.getId());
-            }
-        }
         return entityFactory.create(netlicensing, resultType);
     }
 
